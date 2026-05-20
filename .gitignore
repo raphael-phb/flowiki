@@ -1,0 +1,16 @@
+# Dépendances
+node_modules/
+
+# Next.js
+.next/
+out/
+
+# Variables d'environnement (clés API — ne jamais commiter)
+.env.local
+.env*.local
+
+# OS
+.DS_Store
+
+# Logs
+npm-debug.log*
