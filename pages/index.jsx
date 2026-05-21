@@ -29,12 +29,13 @@ export default function Home() {
   const [suggestions, setSuggestions] = useState([])
   const [showSuggestions, setShowSuggestions] = useState(false)
 
-  // Dictée vocale (Web Speech API)
+  // Dictée vocale (Mistral Audio)
   const [isRecording, setIsRecording] = useState(false)
   const [transcript, setTranscript] = useState('')
-  const [interimText, setInterimText] = useState('')
+  const [transcribing, setTranscribing] = useState(false)
   const [recStatus, setRecStatus] = useState('Clique pour dicter — parle naturellement')
-  const recognitionRef = useRef(null)
+  const mediaRecorderRef = useRef(null)
+  const audioChunksRef = useRef([])
 
   // Generation
   const [loading, setLoading] = useState(false)
@@ -114,62 +115,59 @@ export default function Home() {
     setSuggestions([])
   }
 
-  // ── Dictée vocale Web Speech API ─────────────────────────────────────────────
-  function toggleRecording() {
+  // ── Dictée vocale Mistral Audio ──────────────────────────────────────────────
+  async function toggleRecording() {
     if (isRecording) {
-      recognitionRef.current?.stop()
-      setIsRecording(false)
+      mediaRecorderRef.current?.stop()
       return
     }
 
-    if (typeof window === 'undefined') return
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition
-    if (!SR) {
-      setError('Dictée vocale non supportée. Utilise Chrome ou Edge.')
-      return
-    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const mediaRecorder = new MediaRecorder(stream)
+      audioChunksRef.current = []
 
-    const recognition = new SR()
-    recognition.lang = 'fr-FR'
-    recognition.interimResults = true
-    recognition.continuous = true
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data.size > 0) audioChunksRef.current.push(e.data)
+      }
 
-    recognition.onstart = () => {
-      setIsRecording(true)
-      setRecStatus('Enregistrement en cours — parle naturellement...')
-      setError('')
-    }
+      mediaRecorder.onstart = () => {
+        setIsRecording(true)
+        setRecStatus('Enregistrement en cours — parle naturellement...')
+        setError('')
+      }
 
-    recognition.onresult = (event) => {
-      let interim = ''
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const t = event.results[i][0].transcript
-        if (event.results[i].isFinal) {
-          setTranscript(prev => (prev ? prev + ' ' : '') + t)
-        } else {
-          interim += t
+      mediaRecorder.onstop = async () => {
+        setIsRecording(false)
+        stream.getTracks().forEach(t => t.stop())
+
+        const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' })
+        setTranscribing(true)
+        setRecStatus('Transcription en cours...')
+
+        try {
+          const formData = new FormData()
+          formData.append('audio', blob, 'recording.webm')
+
+          const r = await fetch('/api/transcribe', { method: 'POST', body: formData })
+          const d = await r.json()
+          if (!r.ok) throw new Error(d.error || 'Erreur de transcription')
+          setTranscript(d.text)
+          setRecStatus('Dictée terminée — clique pour recommencer')
+        } catch (e) {
+          setError(`Transcription échouée : ${e.message}`)
+          setRecStatus('Clique pour dicter — parle naturellement')
+        } finally {
+          setTranscribing(false)
         }
       }
-      setInterimText(interim)
-    }
 
-    recognition.onerror = (e) => {
-      if (e.error !== 'aborted') setError(`Erreur de reconnaissance vocale : ${e.error}`)
-      setIsRecording(false)
-      setRecStatus('Clique pour dicter — parle naturellement')
-      setInterimText('')
+      mediaRecorderRef.current = mediaRecorder
+      setTranscript('')
+      mediaRecorder.start()
+    } catch {
+      setError("Impossible d'accéder au microphone. Vérifiez les permissions.")
     }
-
-    recognition.onend = () => {
-      setIsRecording(false)
-      setRecStatus('Dictée terminée — clique pour recommencer')
-      setInterimText('')
-    }
-
-    recognitionRef.current = recognition
-    setTranscript('')
-    setInterimText('')
-    recognition.start()
   }
 
   // ── Sujet email dynamique ─────────────────────────────────────────────────────
@@ -264,7 +262,6 @@ export default function Home() {
     setEmail('')
     setNotes('')
     setTranscript('')
-    setInterimText('')
     setRecStatus('Clique pour dicter — parle naturellement')
     setError('')
     setSent(false)
@@ -443,8 +440,8 @@ export default function Home() {
                 {mode === 'voice' && (
                   <div style={s.voiceArea}>
                     <button
-                      style={{...s.micBtn, ...(isRecording ? s.micBtnRec : {})}}
-                      onClick={toggleRecording}
+                      style={{...s.micBtn, ...(isRecording ? s.micBtnRec : {}), ...(transcribing ? {opacity:0.5, cursor:'not-allowed'} : {})}}
+                      onClick={transcribing ? undefined : toggleRecording}
                       title={isRecording ? 'Arrêter' : 'Dicter'}
                     >
                       <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
@@ -456,11 +453,8 @@ export default function Home() {
                     <div style={{...s.micStatus, ...(isRecording ? {color:'#A32D2D'} : {})}}>
                       {recStatus}
                     </div>
-                    {(transcript || interimText) && (
-                      <div style={s.transcriptBox}>
-                        <span>{transcript}</span>
-                        {interimText && <span style={{ color: INK_3, fontStyle: 'italic' }}> {interimText}</span>}
-                      </div>
+                    {transcript && (
+                      <div style={s.transcriptBox}>{transcript}</div>
                     )}
                   </div>
                 )}
@@ -469,7 +463,7 @@ export default function Home() {
                   <span style={{fontSize:11, color:'#9B9790'}}>
                     {mode === 'text'
                       ? `${notes.length} caractères — l'IA structure automatiquement`
-                      : (isRecording ? 'Parle — la transcription arrive en temps réel' : "L'IA structure ta dictée automatiquement")}
+                      : (isRecording ? 'Parle — enregistrement en cours' : transcribing ? 'Transcription Mistral en cours…' : "L'IA structure ta dictée automatiquement")}
                   </span>
                 </div>
               </div>
